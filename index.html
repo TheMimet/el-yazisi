@@ -332,7 +332,11 @@ Kurallar:
 - Fotoğrafta kağıt dışındaki nesneleri (klavye, eşyalar vb.) yok say.`;
 
   // Yoğunluk / geçici hata: aynı modeli bekleyip tekrar dener, olmazsa yedek modele geçer.
-  const GEMINI_FALLBACKS = ["gemini-3.6-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  // Yedekler farklı kapasite havuzlarından seçildi: biri yoğunken diğeri genelde boştur.
+  // (gemini-flash-latest, 3.8-flash ile aynı havuz olduğu için çıkarıldı.)
+  const GEMINI_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash"];
+  const ROUND_WAITS = [0, 15000, 30000]; // tüm modeller yoğunsa: bekle, baştan dene (en fazla 3 tur)
+  let lastModelUsed = "";
   const LAST_OK_KEY = "elyazisi.lastOkModel";
   const RETRYABLE = new Set([429, 500, 502, 503, 504]);
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -342,26 +346,29 @@ Kurallar:
     let lastOk = ""; try { lastOk = localStorage.getItem(LAST_OK_KEY) || ""; } catch {}
     const models = [lastOk, s.model, ...GEMINI_FALLBACKS].filter((m, i, a) => m && a.indexOf(m) === i);
     let lastErr;
-    for (const model of models) {
-      for (let attempt = 0; attempt < 2; attempt++) {
+    const dead = new Set(); // bu oturumda 404 veren (kapatılmış) modeller
+    for (let round = 0; round < ROUND_WAITS.length; round++) {
+      if (ROUND_WAITS[round]) {
+        for (let left = ROUND_WAITS[round] / 1000; left > 0; left--) {
+          onRetry(`Tüm modeller yoğun, ${left} sn sonra yeniden denenecek (tur ${round + 1}/${ROUND_WAITS.length})…`);
+          await sleep(1000);
+        }
+      }
+      for (const model of models) {
+        if (dead.has(model)) continue;
         try {
+          if (round > 0 || model !== models[0]) onRetry(`${model} deneniyor…`);
           const text = await ocrGeminiOnce(b64, s, model);
           try { localStorage.setItem(LAST_OK_KEY, model); } catch {}
+          lastModelUsed = model;
           return text;
         } catch (e) {
           lastErr = e;
-          if (!RETRYABLE.has(e.status)) {
-            // Model adı geçersizse (404) sıradaki modele geç; diğer hatalarda dur.
-            if (e.status === 404) break;
-            throw e;
-          }
-          if (attempt < 1) {
-            onRetry(`${model} yoğun, tekrar deneniyor…`);
-            await sleep(2500);
-          }
+          if (e.status === 404 || e.status === 400 && /not found|not supported/i.test(e.message)) { dead.add(model); continue; }
+          if (!RETRYABLE.has(e.status) && !e.network) throw e;
+          await sleep(1000);
         }
       }
-      onRetry(`${model} yoğun, başka modele geçiliyor…`);
     }
     throw lastErr;
   }
@@ -416,7 +423,7 @@ Kurallar:
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error("Gemini: " + (res.status === 503 || res.status === 429
-        ? "Google sunucuları şu an yoğun, birkaç dakika sonra tekrar deneyin."
+        ? "Google'ın tüm Gemini modelleri şu an yoğun. Birkaç dakika sonra Tekrar dene'ye basın."
         : (data.error?.message || res.status)));
       err.status = res.status;
       throw err;
@@ -500,7 +507,8 @@ Kurallar:
       }
       const combined = pieces.join("\n\n");
       const unsure = (combined.match(/\[\?\]|\[okunamadı\]/g) || []).length;
-      setStatus(st, unsure ? `Tamam. ${unsure} yer işaretli ([?] / [okunamadı]); kontrol edip kaydedin.` : "Tamam. Kontrol edip kaydedin.", unsure ? "warn" : "ok");
+      const used = settings.provider !== "claude" && lastModelUsed && lastModelUsed !== settings.model ? ` (yedek model: ${lastModelUsed})` : "";
+      setStatus(st, (unsure ? `Tamam. ${unsure} yer işaretli ([?] / [okunamadı]); kontrol edip kaydedin.` : "Tamam. Kontrol edip kaydedin.") + used, unsure ? "warn" : "ok");
     } catch (err) {
       onRetry = () => {};
       setStatus(st, err.message || String(err), "err");
