@@ -163,7 +163,7 @@
     gemini: "Okuma zayıf kalırsa daha güçlü bir Gemini modeli yazabilirsiniz. Ücretsiz katmanda Google gönderilen içeriği ürün geliştirmede kullanabilir; dosya içerikleri için ücretli (faturalı) anahtar önerilir.",
     claude: "Ör. claude-sonnet-5-5 veya daha güçlüsü claude-opus-5-5."
   };
-  const APP_VERSION = "2026-12-29b"; // her güncellemede değişir
+  const APP_VERSION = "2026-12-29c"; // her güncellemede değişir
   const STORE_KEY = "elyazisi.settings.v1";
   const DATA_PATH = "notlar.json";
   const MAX_NOTES = 300;
@@ -366,6 +366,7 @@ Kurallar:
         } catch (e) {
           lastErr = e;
           if (e.status === 404 || e.status === 400 && /not found|not supported/i.test(e.message)) { dead.add(model); continue; }
+          if (e.quota) throw e; // bakiye/kota: diğer modeller de aynı hesaptan, beklemenin faydası yok
           if (!RETRYABLE.has(e.status) && !e.network) throw e;
           await sleep(1000);
         }
@@ -423,11 +424,16 @@ Kurallar:
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error("Gemini: " + (res.status === 503 || res.status === 429
-        ? "Google'ın tüm Gemini modelleri şu an yoğun. Birkaç dakika sonra Tekrar dene'ye basın."
-        : (data.error?.message || res.status)));
+      const raw = data.error?.message || "";
+      const quota = res.status === 429 || /quota|billing|credit|prepa|exhausted|exceeded/i.test(raw);
+      let msg;
+      if (quota) msg = "Kota veya bakiye sınırı (HTTP " + res.status + "). Ön ödeme bakiyesi bitmiş ya da harcama sınırına ulaşılmış olabilir: aistudio.google.com/spend sayfasını kontrol edin.";
+      else if (res.status === 503) msg = "Google'ın Gemini modelleri şu an yoğun (HTTP 503). Birkaç dakika sonra Tekrar dene'ye basın.";
+      else msg = "HTTP " + res.status;
+      const err = new Error("Gemini: " + msg + (raw ? " — Google: " + raw.slice(0, 160) : ""));
       err.status = res.status;
-      err.rawMessage = data.error?.message || "";
+      err.quota = quota;
+      err.rawMessage = raw;
       throw err;
     }
     const parts = data.candidates?.[0]?.content?.parts || [];
