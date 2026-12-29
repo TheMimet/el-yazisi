@@ -57,7 +57,7 @@
 <body>
 <main>
   <h1>El Yazısı → Metin</h1>
-  <p class="sub">Telefonda fotoğraf çek, metne dök, kaydet. Bilgisayarda aynı sayfayı açıp kopyala.</p>
+  <p class="sub">Telefonda fotoğraf çek, metne dök, kaydet. Bilgisayarda aynı sayfayı açıp kopyala. <span id="appVer" style="opacity:.6"></span></p>
 
   <div class="tabs">
     <button id="tabScan" class="active">📷 Fotoğraf</button>
@@ -163,6 +163,7 @@
     gemini: "Okuma zayıf kalırsa daha güçlü bir Gemini modeli yazabilirsiniz. Ücretsiz katmanda Google gönderilen içeriği ürün geliştirmede kullanabilir; dosya içerikleri için ücretli (faturalı) anahtar önerilir.",
     claude: "Ör. claude-sonnet-5-5 veya daha güçlüsü claude-opus-5-5."
   };
+  const APP_VERSION = "2026-12-29b"; // her güncellemede değişir
   const STORE_KEY = "elyazisi.settings.v1";
   const DATA_PATH = "notlar.json";
   const MAX_NOTES = 300;
@@ -426,6 +427,7 @@ Kurallar:
         ? "Google'ın tüm Gemini modelleri şu an yoğun. Birkaç dakika sonra Tekrar dene'ye basın."
         : (data.error?.message || res.status)));
       err.status = res.status;
+      err.rawMessage = data.error?.message || "";
       throw err;
     }
     const parts = data.candidates?.[0]?.content?.parts || [];
@@ -704,11 +706,31 @@ Kurallar:
         // 1x1 beyaz piksel ile anahtar/model kontrolü
         const c = document.createElement("canvas"); c.width = c.height = 8;
         const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 8, 8);
-        await ocr(c.toDataURL("image/jpeg").split(",")[1]).catch(e => { if (!/boş cevap/.test(e.message)) throw e; });
-        lines.push(`${settings.provider === "claude" ? "Claude" : "Gemini"}: anahtar ve model çalışıyor ✓`);
+        const img = c.toDataURL("image/jpeg").split(",")[1];
+        if (settings.provider === "claude") {
+          await ocr(img).catch(e => { if (!/boş cevap/.test(e.message)) throw e; });
+          lines.push("Claude: anahtar ve model çalışıyor ✓");
+        } else {
+          // Her modeli tek tek dene: sorun Google'ın genelinde mi, bu hesaba mı özel, ayırt edilsin.
+          const models = [settings.model, ...GEMINI_FALLBACKS].filter((m, i, a) => m && a.indexOf(m) === i);
+          const res = [];
+          for (const m of models) {
+            setStatus(st, `Test ediliyor… ${m}`);
+            try {
+              await ocrGeminiRequest(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, img, settings)
+                .catch(e => { if (!/boş cevap/.test(e.message)) throw e; });
+              res.push(`${m}: ✓`);
+            } catch (e) {
+              res.push(`${m}: ${e.status ? "HTTP " + e.status : "bağlantı hatası"}${e.rawMessage ? " (" + e.rawMessage.slice(0, 80) + ")" : ""}`);
+            }
+          }
+          const okCount = res.filter(r => r.endsWith("✓")).length;
+          lines.push(okCount ? `Gemini: ${okCount}/${models.length} model çalışıyor ✓` : "Gemini: hiçbir model yanıt vermedi");
+          lines.push(res.join(" · "));
+        }
       } catch (e) { lines.push(e.message); }
     } else lines.push("Metne dökme: API anahtarı girilmemiş (bilgisayarda gerekmez)");
-    const bad = lines.some(l => !/✓|gerekmez/.test(l));
+    const bad = lines.some(l => !/✓|gerekmez|HTTP|bağlantı hatası/.test(l)) || lines.some(l => /hiçbir model/.test(l));
     setStatus(st, lines.join(" · "), bad ? "err" : "ok");
   });
 
@@ -774,6 +796,27 @@ Kurallar:
         : "Ayarlar alındı ama tarayıcı saklamıyor (gizli sekme olabilir).";
     } catch { importedMsg = "Aktarım bağlantısı bozuk, telefondan yeniden oluşturun."; }
   })();
+
+  // ---------- Kendini güncelleme ----------
+  // GitHub Pages sayfayı 10 dk önbellekte tutabiliyor. Sunucudaki sürüm farklıysa sayfayı yeniler.
+  $("appVer").textContent = "· sürüm " + APP_VERSION;
+  let updating = false;
+  async function checkForUpdate() {
+    if (updating) return;
+    try {
+      const res = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) return;
+      const m = (await res.text()).match(/APP_VERSION = "([^"]+)"/);
+      // Döngü koruması: bu sürüme yönlendirilip yine eski sayfa geldiyse tekrar deneme.
+      const already = new URLSearchParams(location.search).get("v") === m?.[1];
+      if (m && m[1] !== APP_VERSION && !already && !$("pickBtn").disabled && !$("resultText").value.trim()) {
+        updating = true;
+        location.replace(location.pathname + "?v=" + encodeURIComponent(m[1]) + location.hash);
+      }
+    } catch {}
+  }
+  checkForUpdate();
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
 
   // ---------- Başlangıç ----------
   fillSettingsForm();
